@@ -3,13 +3,14 @@
 #include <vector>
 #include <cstdlib>
 #include <ctime>
-#include <unistd.h>
-#include <termios.h>
-#include <sys/select.h>
-#include <fcntl.h>
+#include <windows.h>
+#include <conio.h>
 #include <fstream>
-#include <sys/ioctl.h>
 #include <sstream>
+
+#ifndef ENABLE_VIRTUAL_TERMINAL_PROCESSING
+#define ENABLE_VIRTUAL_TERMINAL_PROCESSING 0x0004
+#endif
 using namespace std;
 
 // ============ Sound System ============
@@ -26,7 +27,7 @@ public:
         else if (event == "powerup")
         {
             cout << "\a" << flush;
-            usleep(50000);
+            Sleep(50);
             cout << "\a" << flush; // Double beep for powerup
         }
         else if (event == "gameover")
@@ -34,7 +35,7 @@ public:
             for (int i = 0; i < 3; ++i)
             {
                 cout << "\a" << flush;
-                usleep(100000);
+                Sleep(100);
             }
         }
         else if (event == "collision")
@@ -474,14 +475,16 @@ private:
     int WIDTH;
     int HEIGHT;
     Snake *snake;
+    Snake *snake2;
     FoodManager foodManager;
     Obstacle obstacles;
     vector<PowerUp> powerups;
     int score;
+    int score2;
     int baseSpeed;
     int currentSpeed;
     bool gameOver;
-    struct termios oldt, newt;
+    DWORD oldOutMode;
     HighScoreManager highScoreManager;
     vector<string> screenBuffer;
     vector<string> previousBuffer;
@@ -494,30 +497,27 @@ private:
 
     void setupTerminal()
     {
-        tcgetattr(STDIN_FILENO, &oldt);
-        newt = oldt;
-        newt.c_lflag &= ~(ICANON | ECHO);
-        tcsetattr(STDIN_FILENO, TCSANOW, &newt);
-
-        int flags = fcntl(STDIN_FILENO, F_GETFL, 0);
-        fcntl(STDIN_FILENO, F_SETFL, flags | O_NONBLOCK);
+        HANDLE hOut = GetStdHandle(STD_OUTPUT_HANDLE);
+        GetConsoleMode(hOut, &oldOutMode);
+        DWORD dwMode = oldOutMode | ENABLE_VIRTUAL_TERMINAL_PROCESSING;
+        SetConsoleMode(hOut, dwMode);
     }
 
     void restoreTerminal()
     {
-        tcsetattr(STDIN_FILENO, TCSANOW, &oldt);
-
-        int flags = fcntl(STDIN_FILENO, F_GETFL, 0);
-        fcntl(STDIN_FILENO, F_SETFL, flags & ~O_NONBLOCK);
+        HANDLE hOut = GetStdHandle(STD_OUTPUT_HANDLE);
+        SetConsoleMode(hOut, oldOutMode);
     }
 
     void getTerminalSize()
     {
-        struct winsize w;
-        ioctl(STDOUT_FILENO, TIOCGWINSZ, &w);
+        CONSOLE_SCREEN_BUFFER_INFO csbi;
+        GetConsoleScreenBufferInfo(GetStdHandle(STD_OUTPUT_HANDLE), &csbi);
+        int columns = csbi.srWindow.Right - csbi.srWindow.Left + 1;
+        int rows = csbi.srWindow.Bottom - csbi.srWindow.Top + 1;
 
-        WIDTH = min(60, (int)w.ws_col - 4);
-        HEIGHT = min(30, (int)w.ws_row - 10);
+        WIDTH = min(60, columns - 4);
+        HEIGHT = min(30, rows - 10);
 
         if (WIDTH < 20)
             WIDTH = 20;
@@ -639,9 +639,21 @@ private:
             }
         }
 
+        const deque<Point> &body2 = snake2->getBody();
+        for (size_t i = 0; i < body2.size(); ++i)
+        {
+            if (body2[i].x >= 0 && body2[i].x < WIDTH && body2[i].y >= 0 && body2[i].y < HEIGHT)
+            {
+                if (i == 0)
+                    screenBuffer[body2[i].y + 1][body2[i].x + 1] = 'O';
+                else
+                    screenBuffer[body2[i].y + 1][body2[i].x + 1] = 'o';
+            }
+        }
+
         // Update status lines
         stringstream ss1;
-        ss1 << "Score: " << score << " | High Score: " << highScoreManager.getHighScore();
+        ss1 << "P1 Score: " << score << " | P2 Score: " << score2 << " | High Score: " << highScoreManager.getHighScore();
         screenBuffer[HEIGHT + 2] = ss1.str();
 
         stringstream ss2;
@@ -683,53 +695,53 @@ private:
 
     char getInput()
     {
-        char c = 0;
-        read(STDIN_FILENO, &c, 1);
-
-        if (c == 27)
+        if (_kbhit())
         {
-            char seq[2];
-            if (read(STDIN_FILENO, &seq[0], 1) == 1)
+            int c = _getch();
+            if (c == 0 || c == 224)
             {
-                if (seq[0] == '[')
-                {
-                    if (read(STDIN_FILENO, &seq[1], 1) == 1)
-                    {
-                        if (seq[1] == 'A')
-                            return 'w';
-                        if (seq[1] == 'B')
-                            return 's';
-                        if (seq[1] == 'C')
-                            return 'd';
-                        if (seq[1] == 'D')
-                            return 'a';
-                    }
-                }
+                int ext = _getch();
+                if (ext == 72) return '^'; // Up
+                if (ext == 80) return 'v'; // Down
+                if (ext == 77) return '>'; // Right
+                if (ext == 75) return '<'; // Left
             }
+            return (char)c;
         }
-
-        return c;
+        return 0;
     }
 
     void processInput(char input)
     {
         switch (input)
         {
-        case 'w':
-        case 'W':
+        case '^': // Player 1 (Arrow Keys)
             snake->setDirection(0, -1);
+            break;
+        case 'v':
+            snake->setDirection(0, 1);
+            break;
+        case '<':
+            snake->setDirection(-1, 0);
+            break;
+        case '>':
+            snake->setDirection(1, 0);
+            break;
+        case 'w': // Player 2 (WASD)
+        case 'W':
+            snake2->setDirection(0, -1);
             break;
         case 's':
         case 'S':
-            snake->setDirection(0, 1);
+            snake2->setDirection(0, 1);
             break;
         case 'a':
         case 'A':
-            snake->setDirection(-1, 0);
+            snake2->setDirection(-1, 0);
             break;
         case 'd':
         case 'D':
-            snake->setDirection(1, 0);
+            snake2->setDirection(1, 0);
             break;
         case 'q':
         case 'Q':
@@ -738,52 +750,70 @@ private:
         }
     }
 
-    bool checkCollision()
+    int checkCollision()
     {
-        Point head = snake->getHead();
+        Point head1 = snake->getHead();
+        Point head2 = snake2->getHead();
 
-        // Wall collision (ignore if invincible)
-        if (head.x < 0 || head.x >= WIDTH || head.y < 0 || head.y >= HEIGHT)
-        {
-            if (!invincibilityActive)
-            {
-                SoundManager::playSound("collision");
-                return true;
-            }
+        bool p1Lost = false;
+        bool p2Lost = false;
+
+        // Player 1 collisions
+        if (head1.x < 0 || head1.x >= WIDTH || head1.y < 0 || head1.y >= HEIGHT) p1Lost = true;
+        if (snake->checkSelfCollision()) p1Lost = true;
+        if (obstacles.isObstacle(head1)) p1Lost = true;
+
+        // Player 2 collisions
+        if (head2.x < 0 || head2.x >= WIDTH || head2.y < 0 || head2.y >= HEIGHT) p2Lost = true;
+        if (snake2->checkSelfCollision()) p2Lost = true;
+        if (obstacles.isObstacle(head2)) p2Lost = true;
+
+        // Snake-to-Snake collisions
+        const auto& body2 = snake2->getBody();
+        for (const auto& segment : body2) {
+            if (head1 == segment) p1Lost = true;
+        }
+        
+        const auto& body1 = snake->getBody();
+        for (const auto& segment : body1) {
+            if (head2 == segment) p2Lost = true;
         }
 
-        // Self collision (ignore if invincible)
-        if (snake->checkSelfCollision())
-        {
-            if (!invincibilityActive)
-            {
-                SoundManager::playSound("collision");
-                return true;
-            }
+        if (p1Lost && !invincibilityActive) SoundManager::playSound("collision");
+        if (p2Lost && !invincibilityActive) SoundManager::playSound("collision");
+
+        if (invincibilityActive) {
+            p1Lost = false;
+            p2Lost = false;
         }
 
-        // Obstacle collision (ignore if invincible)
-        if (obstacles.isObstacle(head))
-        {
-            if (!invincibilityActive)
-            {
-                SoundManager::playSound("collision");
-                return true;
-            }
-        }
+        if (p1Lost && p2Lost) return 3;
+        if (p1Lost) return 1;
+        if (p2Lost) return 2;
 
-        return false;
+        return 0;
     }
 
     void checkFood()
     {
+        bool foodEaten = false;
         if (foodManager.checkAndRemoveFood(snake->getHead()))
         {
             snake->grow();
             int points = doubleScoreActive ? 2 : 1;
             score += points;
-            SoundManager::playSound("eat");
+            foodEaten = true;
+        }
+        else if (foodManager.checkAndRemoveFood(snake2->getHead()))
+        {
+            snake2->grow();
+            int points = doubleScoreActive ? 2 : 1;
+            score2 += points;
+            foodEaten = true;
+        }
 
+        if (foodEaten) {
+            SoundManager::playSound("eat");
             // Spawn new food to maintain count
             foodManager.spawnFood(WIDTH, HEIGHT, snake->getBody(), obstacles, powerups);
         }
@@ -791,22 +821,28 @@ private:
 
     void checkPowerUp()
     {
-        Point head = snake->getHead();
+        Point head1 = snake->getHead();
+        Point head2 = snake2->getHead();
         for (auto &powerup : powerups)
         {
-            if (powerup.isActive() && head == powerup.getPosition())
+            if (powerup.isActive())
             {
-                SoundManager::playSound("powerup");
-                applyPowerUp(powerup);
-                powerup.deactivate();
-
-                // Spawn new powerup after some delay
-                break;
+                if (head1 == powerup.getPosition()) {
+                    SoundManager::playSound("powerup");
+                    applyPowerUp(powerup, snake);
+                    powerup.deactivate();
+                    break;
+                } else if (head2 == powerup.getPosition()) {
+                    SoundManager::playSound("powerup");
+                    applyPowerUp(powerup, snake2);
+                    powerup.deactivate();
+                    break;
+                }
             }
         }
     }
 
-    void applyPowerUp(PowerUp &powerup)
+    void applyPowerUp(PowerUp &powerup, Snake* targetSnake)
     {
         switch (powerup.getType())
         {
@@ -825,7 +861,7 @@ private:
             invincibilityTimer = 100;
             break;
         case SHRINK:
-            snake->shrink();
+            targetSnake->shrink();
             break;
         }
     }
@@ -869,7 +905,7 @@ private:
     }
 
 public:
-    Game() : WIDTH(40), HEIGHT(25), snake(nullptr), foodManager(3), score(0),
+    Game() : WIDTH(40), HEIGHT(25), snake(nullptr), snake2(nullptr), foodManager(3), score(0), score2(0),
              baseSpeed(120000), currentSpeed(120000), gameOver(false),
              invincibilityActive(false), doubleScoreActive(false),
              invincibilityTimer(0), doubleScoreTimer(0) {}
@@ -878,6 +914,8 @@ public:
     {
         if (snake)
             delete snake;
+        if (snake2)
+            delete snake2;
     }
 
     void run()
@@ -894,8 +932,12 @@ public:
 
             if (snake)
                 delete snake;
-            snake = new Snake(WIDTH / 2, HEIGHT / 2);
+            if (snake2)
+                delete snake2;
+            snake = new Snake(3 * WIDTH / 4, HEIGHT / 2);
+            snake2 = new Snake(WIDTH / 4, HEIGHT / 2);
             score = 0;
+            score2 = 0;
             gameOver = false;
             currentSpeed = baseSpeed;
             invincibilityActive = false;
@@ -932,13 +974,14 @@ public:
 
             while (getInput() == 0)
             {
-                usleep(10000);
+                Sleep(10);
             }
 
             initializeBuffer();
             drawFullScreen();
 
             int tickCounter = 0;
+            int loser = 0;
 
             // Game loop
             while (!gameOver)
@@ -952,8 +995,10 @@ public:
                 }
 
                 snake->move();
+                snake2->move();
 
-                if (checkCollision())
+                loser = checkCollision();
+                if (loser != 0)
                 {
                     gameOver = true;
                     SoundManager::playSound("gameover");
@@ -979,7 +1024,7 @@ public:
                     }
                 }
 
-                usleep(currentSpeed);
+                Sleep(currentSpeed / 1000);
             }
 
             highScoreManager.saveHighScore(score);
@@ -987,9 +1032,12 @@ public:
             // Game over screen
             clearScreen();
             cout << "=== GAME OVER ===" << endl;
-            cout << "Final Score: " << score << endl;
+            if (loser == 1) cout << "Player 1 Lost!" << endl;
+            else if (loser == 2) cout << "Player 2 Lost!" << endl;
+            else if (loser == 3) cout << "Both Players Lost!" << endl;
+            cout << "P1 Final Score: " << score << " | P2 Final Score: " << score2 << endl;
             cout << "High Score: " << highScoreManager.getHighScore() << endl;
-            if (score == highScoreManager.getHighScore() && score > 0)
+            if ((score == highScoreManager.getHighScore() || score2 == highScoreManager.getHighScore()) && max(score, score2) > 0)
             {
                 cout << "🎉 NEW HIGH SCORE! 🎉" << endl;
             }
@@ -1001,7 +1049,7 @@ public:
             while (choice != 'r' && choice != 'R' && choice != 'q' && choice != 'Q')
             {
                 choice = getInput();
-                usleep(10000);
+                Sleep(10);
             }
 
             if (choice == 'q' || choice == 'Q')
